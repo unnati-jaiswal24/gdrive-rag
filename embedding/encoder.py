@@ -1,6 +1,7 @@
 """Lazy SentenceTransformers encoder shared by document and query paths."""
 
 from functools import lru_cache
+from threading import Lock
 
 from core.config import EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL
 
@@ -16,18 +17,21 @@ class Encoder:
         self.model_name = model_name
         self.batch_size = batch_size
         self._model = None
+        self._load_lock = Lock()
 
     @property
     def model(self):
-        if self._model is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-            except ImportError as exc:
-                raise EmbeddingError("sentence-transformers is not installed") from exc
-            self._model = SentenceTransformer(self.model_name)
-            if self._model.get_embedding_dimension() != EMBEDDING_DIMENSION:
-                raise EmbeddingError("Configured embedding model must produce 384 dimensions")
-            self._model.max_seq_length = min(256, int(self._model.max_seq_length))
+        with self._load_lock:
+            if self._model is None:
+                try:
+                    from sentence_transformers import SentenceTransformer
+                except ImportError as exc:
+                    raise EmbeddingError("sentence-transformers is not installed") from exc
+                model = SentenceTransformer(self.model_name)
+                if model.get_embedding_dimension() != EMBEDDING_DIMENSION:
+                    raise EmbeddingError("Configured embedding model must produce 384 dimensions")
+                model.max_seq_length = min(256, int(model.max_seq_length))
+                self._model = model
         return self._model
 
     def token_count(self, text: str) -> int:
@@ -37,8 +41,8 @@ class Encoder:
         if not texts:
             return []
         for text in texts:
-            if self.token_count(text) > 256:
-                raise EmbeddingError("Embedding input exceeds MiniLM's 256-token limit")
+            if self.token_count(text) > self.model.max_seq_length:
+                raise EmbeddingError("Embedding input exceeds the model token limit")
         values = self.model.encode(
             texts,
             batch_size=self.batch_size,

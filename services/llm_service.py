@@ -67,14 +67,16 @@ class LLMService:
             else:
                 raise LLMError("LLM provider is not configured")
             parsed = json.loads(raw)
-            answer = str(parsed.get("answer", "")).strip()
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("answer"), str):
+                raise LLMError("LLM returned an invalid answer structure")
+            answer = parsed["answer"].strip()
             source_ids = parsed.get("source_ids", [])
             if not answer or not isinstance(source_ids, list):
                 raise LLMError("LLM returned an invalid answer structure")
             valid = set(allowed_ids)
             return {
                 "answer": answer,
-                "source_ids": list(dict.fromkeys(source_id for source_id in source_ids if source_id in valid)),
+                "source_ids": list(dict.fromkeys(source_id for source_id in source_ids if isinstance(source_id, str) and source_id in valid)),
             }
         except LLMError:
             raise

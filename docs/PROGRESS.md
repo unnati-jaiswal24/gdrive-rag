@@ -28,3 +28,11 @@ The 16 files under the archive's `drive_upload/` directory were extracted into i
 4. Run the test suite, then `POST /sync-drive`; resolve any individual document failures.
 5. Run the 11 sample questions and record retrieval/citation correctness in `EVALUATION.md`.
 6. Perform the assignment's Drive version/rename/trash demonstration manually, then sync again. This app does not modify Drive files.
+
+
+## Hardening and offline acceptance verification
+
+- Added shared access policy checks at retrieval time, page-level chunk citations, refusal to return uncited answers, and safer LLM JSON validation.
+- Fixed search visibility before version activation; reprocess when the index is recreated, metadata changes, or model/chunk configuration changes. Failed indexing is purged and marked for retry.
+- Added 9 API/regression tests (18 tests total passing), including an offline fixture covering sync, question answering, filtering, updates, moves, index recreation, revocation and deletion.
+- Added a live evaluation runner for the 11 questions. Real credentials, owner-approved paths, live OpenSearch and models were unavailable in the verification workspace; no new live answers or metrics are claimed.

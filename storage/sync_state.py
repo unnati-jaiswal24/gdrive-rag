@@ -26,9 +26,12 @@ class SyncState:
                     file_id TEXT PRIMARY KEY, file_name TEXT NOT NULL,
                     modified_time TEXT, content_hash TEXT, status TEXT NOT NULL,
                     last_success TEXT, chunk_ids TEXT NOT NULL DEFAULT '[]',
-                    raw_path TEXT, mime_type TEXT, folder_path TEXT
+                    raw_path TEXT, mime_type TEXT, folder_path TEXT, pipeline_signature TEXT
                 )"""
             )
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(documents)")}
+            if "pipeline_signature" not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN pipeline_signature TEXT")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS embedding_cache (
                     cache_key TEXT PRIMARY KEY, vector TEXT NOT NULL
@@ -53,21 +56,21 @@ class SyncState:
         self, *, file_id: str, file_name: str, modified_time: str | None,
         content_hash: str | None, status: str, chunk_ids: list[str] | None = None,
         raw_path: str | None = None, mime_type: str | None = None,
-        folder_path: str | None = None,
+        folder_path: str | None = None, pipeline_signature: str | None = None,
     ) -> None:
         with _LOCK, self._connect() as db:
             db.execute(
                 """INSERT INTO documents
-                (file_id,file_name,modified_time,content_hash,status,last_success,chunk_ids,raw_path,mime_type,folder_path)
-                VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET
+                (file_id,file_name,modified_time,content_hash,status,last_success,chunk_ids,raw_path,mime_type,folder_path,pipeline_signature)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET
                 file_name=excluded.file_name, modified_time=excluded.modified_time,
                 content_hash=excluded.content_hash, status=excluded.status,
                 last_success=CASE WHEN excluded.status='indexed' THEN excluded.last_success ELSE documents.last_success END,
                 chunk_ids=excluded.chunk_ids, raw_path=excluded.raw_path,
-                mime_type=excluded.mime_type, folder_path=excluded.folder_path""",
+                mime_type=excluded.mime_type, folder_path=excluded.folder_path, pipeline_signature=excluded.pipeline_signature""",
                 (file_id, file_name, modified_time, content_hash, status,
                  _utc_now() if status == "indexed" else None, json.dumps(chunk_ids or []),
-                 raw_path, mime_type, folder_path),
+                 raw_path, mime_type, folder_path, pipeline_signature),
             )
 
     def mark_deleted(self, file_id: str) -> None:

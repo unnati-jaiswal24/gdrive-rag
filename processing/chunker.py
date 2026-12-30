@@ -78,12 +78,15 @@ def chunk_pages(
 
         # Add overlap from the previous chunk only when it still fits the hard limit.
         for chunk_text in page_chunks:
-            if chunks and overlap:
-                prior_words = chunks[-1]["text"].split()
-                overlap_text = " ".join(prior_words[-overlap:])
-                candidate = f"{overlap_text}\n{chunk_text}".strip()
-                if token_counter(candidate) <= chunk_size:
-                    chunk_text = candidate
+            if chunks and overlap and chunks[-1]["page_number"] == page.page_number:
+                prior_words = chunks[-1]["text"].split()[-overlap:]
+                while prior_words:
+                    overlap_text = " ".join(prior_words)
+                    candidate = f"{overlap_text}\n{chunk_text}".strip()
+                    if token_counter(overlap_text) <= overlap and token_counter(candidate) <= chunk_size:
+                        chunk_text = candidate
+                        break
+                    prior_words.pop(0)
             index = len(chunks)
             chunk_id = hashlib.sha256(
                 f"{doc_id}:{content_hash}:{index}:{chunk_text}".encode()

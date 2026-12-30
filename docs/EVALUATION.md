@@ -27,3 +27,22 @@ For each question, record top-k retrieved files/pages, whether the claim is supp
 | Citation accuracy | Not run |
 | Restricted-content exclusion | Not run against live index |
 | Sync/query latency | Not run |
+
+
+## Offline API acceptance checks
+
+The synthetic test in `tests/test_api_flow.py` runs the FastAPI routes, real text parsing, chunking, SQLite manifest, retrieval orchestration and citation validation, with fake Drive, embedding, vector search and answer providers.
+
+| Check | Result |
+| --- | --- |
+| First sync of one allowed and one restricted fixture | 1 processed, 1 skipped; restricted file never downloaded |
+| Refund question | “Refunds are accepted within thirty days.”; source Refund.txt |
+| Metadata filter with no matching file | Abstention |
+| Restricted salary query | Abstention |
+| Unchanged sync | No repeated download |
+| Changed content and moved path | Updated answer and folder citation |
+| Recreated index | Documents reprocessed |
+| Deleted document and revoked allowlist | No answer sources |
+| Invalid LLM citation | Abstention |
+
+These are offline assertions, not live retrieval/LLM metrics. Run `python scripts/evaluate.py > data/evaluation.jsonl` after a real successful sync, then manually verify all outputs against the approved sources.

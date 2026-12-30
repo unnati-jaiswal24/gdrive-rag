@@ -83,7 +83,7 @@ Other useful trial queries include `What are our company policies on compliance?
 Response shape (values depend on the actual Drive corpus and model):
 
 ```json
-{"answer":"...","sources":["..."],"citations":[{"id":"...","file_name":"...","page_number":1,"folder_path":"..."}]}
+{"answer":"...","sources":["..."],"citations":[{"id":"chunk-id","doc_id":"drive-file-id","file_name":"...","page_number":1,"folder_path":"..."}]}
 ```
 
 No answer values are included here because they must be derived from the actual documents and verified by running the configured services.
@@ -96,7 +96,7 @@ Actual empty-index smoke response observed before any folders were approved for 
 
 ## Synchronization and processing
 
-The SQLite manifest keys documents by Drive file ID and tracks modified time, content hash, status, raw cache path, and chunk IDs. Unchanged file names and modified times skip downloads. Changed content is indexed as a version before the old version is pruned. Renames keep the Drive ID and reuse cached vectors when chunk text is unchanged. Successfully completed Drive listings reconcile missing IDs as deleted; a failed listing does not trigger deletion.
+The SQLite manifest keys documents by Drive file ID and tracks modified time, content hash, status, raw cache path, and chunk IDs. Unchanged file names, modified times, MIME types, folder paths and pipeline settings skip downloads. A recreated index forces ingestion again; changed model or chunk settings trigger reprocessing. Changed content or metadata is indexed as a distinct, inactive version, made search-visible, activated, then the old version is pruned. Renames keep the Drive ID and reuse cached vectors when chunk text is unchanged. Successfully completed Drive listings reconcile missing IDs as deleted; a failed listing does not trigger deletion.
 
 The initial chunk target is 200 model tokens with 30-token overlap. This balances retrieval context size with traceable policy-sized passages and stays below MiniLM's 256 wordpiece limit, including special tokens. The loaded model tokenizer is also used as a hard chunk limit. Retrieval combines vector similarity with keyword and phrase matches to help exact SOP identifiers and numerical policy details. Archived paths are tagged and excluded from ordinary retrieval.
 
@@ -110,11 +110,37 @@ To demonstrate incremental synchronization, first run `POST /sync-drive`, then f
 python -m unittest discover -s tests -v
 ```
 
-Tests cover connector recursion/pagination using a fake Drive API, Latin-1 decoding, normalization, chunk bounds/determinism, and SQLite manifest/cache behavior. OpenSearch, model, live Drive and answer evaluation require the external services and credentials described above.
+Tests cover connector recursion/pagination, parsing, chunk boundaries, SQLite state and cache, search refresh, and API-level ingestion/query/update/move/deletion and failure recovery with test doubles for Drive, embeddings, OpenSearch and the LLM. The API test uses a **synthetic** policy, not the actual company data:
+
+```json
+{"query":"What is our refund policy?"}
+```
+```json
+{"answer":"Refunds are accepted within thirty days.","sources":["Refund.txt"]}
+```
+
+This shows the answer and sources fields asserted by the offline API test (citation metadata is omitted here). It is not a real company policy or live model output.
+
+### Live acceptance test
+
+Once the owner-approved paths and dependencies are configured, run:
+
+```bash
+curl -sS http://127.0.0.1:8000/health
+curl -sS -X POST http://127.0.0.1:8000/sync-drive
+curl -sS -X POST http://127.0.0.1:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"What is our refund policy?"}'
+python scripts/evaluate.py > data/evaluation.jsonl
+```
+
+Require a nonzero indexed chunk count and inspect the actual answers and citations against the approved documents. The evaluation script records responses and latency for 11 assignment questions; it does not score factual correctness automatically. Keep the output private and do not commit company data. Repeat sync to verify unchanged counts, then perform the approved rename/update/trash tests. See [evaluation record](docs/EVALUATION.md).
 
 ## Known limitations
 
 - No OCR for scanned PDFs.
+- API requests execute in FastAPI’s thread pool; ingestion is sequential with batched embeddings and a single-process sync lock, not a distributed async job queue. Run one API worker for this local trial.
+- Retrieval rechecks the current configured path allowlist before sending context to the LLM. Changes in Drive permissions or document locations require another successful sync; the app does not implement caller-specific ACLs. Citation checking validates source IDs, not factual entailment.
 - Access decisions use an explicit path allowlist and a restricted-name deny heuristic; this is not user-level Drive ACL enforcement. Add authenticated user identity and source ACL filtering before multi-user production use.
 - OpenSearch and SQLite cannot participate in one atomic transaction. Vector versions are staged inactive, activated, then old versions are pruned.
 - No actual retrieval relevance or answer correctness results are claimed until the supplied dataset and services are available and evaluated.

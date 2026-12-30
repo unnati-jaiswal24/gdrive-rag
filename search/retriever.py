@@ -1,7 +1,8 @@
 """Query embedding and filtered OpenSearch retrieval."""
 
 from core.config import TOP_K
-from embedding.encoder import Encoder, get_encoder
+from core.access import denial_reason
+from embedding.encoder import get_encoder
 from search.opensearch_client import OpenSearchStore
 
 
@@ -31,6 +32,8 @@ class Retriever:
         # Suppress near-duplicate overlapping chunks from the same document.
         selected: list[dict] = []
         for hit in hits:
+            if denial_reason(f"{hit.get('folder_path', '')}/{hit.get('file_name', '')}"):
+                continue
             words = set(hit.get("text", "").lower().split())
             duplicate = any(
                 prior.get("doc_id") == hit.get("doc_id")

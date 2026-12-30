@@ -3,7 +3,7 @@
 from typing import Any
 
 from core.config import (
-    OPENSEARCH_CA_CERTS, OPENSEARCH_INDEX, OPENSEARCH_PASSWORD,
+    EMBEDDING_MODEL, OPENSEARCH_CA_CERTS, OPENSEARCH_INDEX, OPENSEARCH_PASSWORD,
     OPENSEARCH_URL, OPENSEARCH_USERNAME, REQUEST_TIMEOUT_SECONDS,
 )
 from embedding.encoder import EMBEDDING_DIMENSION
@@ -41,9 +41,9 @@ class OpenSearchStore:
     def health(self) -> bool:
         return bool(self.client.ping())
 
-    def ensure_index(self) -> None:
+    def ensure_index(self) -> bool:
         if self.client.indices.exists(index=self.index_name):
-            return
+            return False
         body = {
             "settings": {"index": {"knn": True}},
             "mappings": {
@@ -78,6 +78,7 @@ class OpenSearchStore:
             },
         }
         self.client.indices.create(index=self.index_name, body=body)
+        return True
 
     def upsert_chunks(self, chunks: list[dict[str, Any]]) -> int:
         if not chunks:
@@ -95,7 +96,7 @@ class OpenSearchStore:
             }
             for chunk in chunks
         ]
-        success, errors = bulk(self.client, actions, raise_on_error=False)
+        success, errors = bulk(self.client, actions, raise_on_error=False, refresh="wait_for")
         if errors:
             raise RuntimeError(f"OpenSearch rejected {len(errors)} chunk writes")
         return success
@@ -168,11 +169,13 @@ class OpenSearchStore:
             {"term": {"access_classification": "public"}},
             {"term": {"active": True}},
             {"term": {"archive_status": "current"}},
+            {"term": {"embedding_model": EMBEDDING_MODEL}},
         ]
         if filters:
             filter_query.extend(filters)
         body = {
             "size": top_k,
+            "_source": {"excludes": ["embedding"]},
             "query": {
                 "bool": {
                     "filter": filter_query,

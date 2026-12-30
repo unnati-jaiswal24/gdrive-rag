@@ -5,6 +5,11 @@ from search.retriever import Retriever
 from services.llm_service import LLMService
 
 MAX_CONTEXT_CHARS = 16000
+ABSTENTION = "The available documents do not provide enough information to answer this question."
+
+
+def abstain() -> dict:
+    return {"answer": ABSTENTION, "sources": [], "citations": []}
 
 
 class RAGService:
@@ -21,29 +26,31 @@ class RAGService:
             mime_type=mime_type, folder=folder,
         )
         if not hits:
-            return {
-                "answer": "The available documents do not provide enough information to answer this question.",
-                "sources": [], "citations": [],
-            }
+            return abstain()
         parts: list[str] = []
         source_by_id: dict[str, dict] = {}
         used = 0
         for hit in hits:
-            doc_id = hit["doc_id"]
+            source_id = hit["chunk_id"]
             text = hit["text"]
-            block = f"[source_id={doc_id}; file={hit['file_name']}; page={hit.get('page_number') or 'n/a'}]\n{text}"
-            if used + len(block) > MAX_CONTEXT_CHARS:
+            block = f"[source_id={source_id}; file={hit['file_name']}; page={hit.get('page_number') or 'n/a'}]\n{text}"
+            if used + len(block) + 7 > MAX_CONTEXT_CHARS:
                 continue
             parts.append(block)
-            used += len(block)
-            source_by_id.setdefault(doc_id, {
-                "id": doc_id,
+            used += len(block) + 7
+            source_by_id.setdefault(source_id, {
+                "id": source_id,
+                "doc_id": hit["doc_id"],
                 "file_name": hit["file_name"],
                 "page_number": hit.get("page_number"),
                 "folder_path": hit.get("folder_path", ""),
             })
+        if not parts:
+            return abstain()
         generated = self.llm.answer(query, "\n\n---\n\n".join(parts), list(source_by_id))
         cited = [source_by_id[source_id] for source_id in generated["source_ids"] if source_id in source_by_id]
+        if not cited:
+            return abstain()
         return {
             "answer": generated["answer"],
             "sources": list(dict.fromkeys(source["file_name"] for source in cited)),

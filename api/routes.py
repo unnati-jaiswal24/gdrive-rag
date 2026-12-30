@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from api.schemas import AskRequest, AskResponse, DriveFilesResponse, SyncResponse
 from connectors.google_drive import DriveConnectorError, GoogleDriveConnector
 from core.config import (
-    DRIVE_FOLDER_ID, LLM_API_KEY, LLM_API_URL, LLM_MODEL, LLM_PROVIDER,
+    DRIVE_FOLDER_ID, PUBLIC_PATH_PREFIXES, LLM_API_KEY, LLM_API_URL, LLM_MODEL, LLM_PROVIDER,
     OLLAMA_MODEL, OLLAMA_URL, ConfigurationError,
     validate_drive_config,
 )
@@ -37,6 +37,7 @@ def _rag_service() -> RAGService:
 def health_check() -> dict:
     dependencies = {
         "google_drive_configured": False,
+        "public_allowlist_configured": bool(PUBLIC_PATH_PREFIXES),
         "opensearch": False,
         "embedding_package_installed": importlib.util.find_spec("sentence_transformers") is not None,
         "embedding_model_loaded": get_encoder()._model is not None,
@@ -58,7 +59,7 @@ def health_check() -> dict:
             response = requests.get(f"{OLLAMA_URL}/api/tags", timeout=2)
             models = response.json().get("models", []) if response.ok else []
             dependencies["llm_configured"] = any(
-                model.get("name", "").split(":")[0] == OLLAMA_MODEL.split(":")[0]
+                model.get("name", "") == (OLLAMA_MODEL if ":" in OLLAMA_MODEL else f"{OLLAMA_MODEL}:latest")
                 for model in models
             )
         except Exception:
@@ -76,7 +77,7 @@ def health_check() -> dict:
     ready = all(
         dependencies[name]
         for name in (
-            "google_drive_configured", "opensearch",
+            "google_drive_configured", "public_allowlist_configured", "opensearch",
             "embedding_package_installed", "embedding_model_loaded", "llm_configured",
         )
     )

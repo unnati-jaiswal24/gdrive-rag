@@ -138,10 +138,10 @@ class GoogleDriveConnector:
                 done = False
                 while not done:
                     _, done = downloader.next_chunk(num_retries=3)
-                if buffer.tell() > 50 * 1024 * 1024:
-                    raise DriveConnectorError("Google Drive export exceeded 50 MiB limit")
+                    if buffer.tell() > 50 * 1024 * 1024:
+                        raise DriveConnectorError("Google Drive export exceeded 50 MiB limit")
                 return buffer.getvalue()
-            request = self.service.files().get_media(fileId=file_id)
+            request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
             buffer = io.BytesIO()
             downloader = MediaIoBaseDownload(buffer, request, chunksize=1024 * 1024)
             done = False

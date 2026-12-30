@@ -1,9 +1,9 @@
 """Incremental Google Drive ingestion into local raw storage and OpenSearch."""
 
 import hashlib
+import json
 import logging
 import os
-import re
 import tempfile
 import threading
 import time
@@ -14,9 +14,10 @@ from connectors.google_drive import (
 )
 from core.config import (
     CHUNK_OVERLAP_TOKENS, CHUNK_SIZE_TOKENS, DATA_DIR, EMBEDDING_MODEL,
-    PUBLIC_PATH_PREFIXES, DRIVE_FOLDER_ID, validate_drive_config,
+    PUBLIC_PATH_PREFIXES, DRIVE_FOLDER_ID, OPENSEARCH_INDEX, OPENSEARCH_URL, validate_drive_config,
 )
-from embedding.encoder import EMBEDDING_DIMENSION, Encoder, get_encoder
+from core.access import denial_reason
+from embedding.encoder import EMBEDDING_DIMENSION, get_encoder
 from processing.chunker import chunk_pages
 from processing.cleaner import clean_text
 from processing.parser import DocumentProcessingError, TextPage, extract_text
@@ -25,17 +26,6 @@ from storage.sync_state import SyncState
 
 logger = logging.getLogger(__name__)
 _SYNC_LOCK = threading.Lock()
-_RESTRICTED = re.compile(r"(restricted|compensation|salary|payroll|confidential)", re.I)
-
-
-def _access_classification(path: str) -> str:
-    clean_path = path.strip("/")
-    if _RESTRICTED.search(clean_path):
-        return "restricted"
-    for prefix in PUBLIC_PATH_PREFIXES:
-        if clean_path == prefix or clean_path.startswith(prefix + "/"):
-            return "public"
-    return "restricted"
 
 
 class SyncService:
@@ -61,36 +51,36 @@ class SyncService:
             validate_drive_config()
             files = self.drive.list_files(DRIVE_FOLDER_ID)
             summary["documents_discovered"] = len(files)
-            self.store.ensure_index()
+            index_created = self.store.ensure_index()
+            pipeline_signature = hashlib.sha256(json.dumps([
+                "pipeline-v2", EMBEDDING_MODEL, CHUNK_SIZE_TOKENS, CHUNK_OVERLAP_TOKENS,
+                OPENSEARCH_URL, OPENSEARCH_INDEX,
+            ]).encode()).hexdigest()
             self.raw_dir.mkdir(parents=True, exist_ok=True)
             seen_ids: set[str] = set()
             for metadata in files:
                 file_id = metadata["id"]
                 seen_ids.add(file_id)
                 old = self.state.get(file_id)
-                classification = _access_classification(metadata.get("path", ""))
-                if classification != "public":
-                    denial_reason = (
-                        "restricted_path"
-                        if _RESTRICTED.search(metadata.get("path", ""))
-                        else "not_in_public_allowlist"
-                    )
+                reason = denial_reason(metadata.get("path", ""), PUBLIC_PATH_PREFIXES)
+                if reason:
+                    self.store.delete_document(file_id)
                     if old:
-                        self.store.delete_document(file_id)
                         if old.get("raw_path"):
                             Path(old["raw_path"]).unlink(missing_ok=True)
                     self.state.save(
                         file_id=file_id, file_name=metadata["name"],
                         modified_time=metadata.get("modifiedTime"), content_hash=None,
-                        status=f"denied:{denial_reason}", mime_type=metadata.get("mimeType"),
+                        status=f"denied:{reason}", mime_type=metadata.get("mimeType"),
                         folder_path=metadata.get("path", "").rsplit("/", 1)[0],
                     )
                     summary["documents_skipped"] += 1
-                    summary["failures"].append({"file_id": file_id, "reason": denial_reason})
+                    summary["failures"].append({"file_id": file_id, "reason": reason})
                     continue
                 if metadata.get("mimeType") not in SUPPORTED_MIME_TYPES:
-                    if old:
-                        self.store.delete_document(file_id)
+                    self.store.delete_document(file_id)
+                    if old and old.get("raw_path"):
+                        Path(old["raw_path"]).unlink(missing_ok=True)
                     self.state.save(
                         file_id=file_id, file_name=metadata["name"],
                         modified_time=metadata.get("modifiedTime"), content_hash=None,
@@ -100,9 +90,19 @@ class SyncService:
                     summary["documents_skipped"] += 1
                     summary["failures"].append({"file_id": file_id, "reason": "unsupported_mime_type"})
                     continue
-                if old and old.get("status") == "indexed" and old.get("modified_time") == metadata.get("modifiedTime") and old.get("file_name") == metadata["name"]:
+                folder_path = metadata.get("path", "").rsplit("/", 1)[0]
+                if (
+                    not index_created and old and old.get("status") == "indexed"
+                    and metadata.get("modifiedTime")
+                    and old.get("modified_time") == metadata.get("modifiedTime")
+                    and old.get("file_name") == metadata["name"]
+                    and old.get("mime_type") == metadata["mimeType"]
+                    and old.get("folder_path") == folder_path
+                    and old.get("pipeline_signature") == pipeline_signature
+                ):
                     summary["unchanged_documents"] += 1
                     continue
+                raw_path = None
                 try:
                     raw_bytes = self.drive.download_file(metadata)
                     content_hash = hashlib.sha256(raw_bytes).hexdigest()
@@ -161,27 +161,35 @@ class SyncService:
                         new_cache = {key: vector for (key, _), vector in zip(missing, vectors)}
                         self.state.save_embeddings(new_cache)
                         cached.update(new_cache)
+                    version_id = hashlib.sha256(json.dumps([
+                        content_hash, metadata["name"], folder_path, metadata["mimeType"],
+                        metadata.get("modifiedTime"), pipeline_signature,
+                    ]).encode()).hexdigest()
                     for chunk, key in zip(chunks, cache_keys):
+                        chunk["version_id"] = version_id
+                        chunk["chunk_id"] = hashlib.sha256(
+                            f"{version_id}:{chunk['chunk_id']}".encode()
+                        ).hexdigest()
                         chunk["embedding_model"] = EMBEDDING_MODEL
                         chunk["embedding"] = cached[key]
                     self.store.upsert_chunks(chunks)
-                    self.store.activate_version(file_id, content_hash)
-                    is_new = not old or old.get("status") != "indexed"
-                    summary["new_documents" if is_new else "updated_documents"] += 1
-                    summary["documents_processed"] += 1
-                    summary["chunks_indexed"] += len(chunks)
+                    self.store.activate_version(file_id, version_id)
                     self.state.save(
                         file_id=file_id, file_name=metadata["name"],
                         modified_time=metadata.get("modifiedTime"), content_hash=content_hash,
                         status="indexed", chunk_ids=[chunk["chunk_id"] for chunk in chunks],
                         raw_path=str(raw_path), mime_type=metadata["mimeType"],
-                        folder_path=folder_path,
+                        folder_path=folder_path, pipeline_signature=pipeline_signature,
                     )
                     if old and old.get("raw_path") and old["raw_path"] != str(raw_path):
                         Path(old["raw_path"]).unlink(missing_ok=True)
+                    is_new = not old or old.get("status") != "indexed"
+                    summary["new_documents" if is_new else "updated_documents"] += 1
+                    summary["documents_processed"] += 1
+                    summary["chunks_indexed"] += len(chunks)
                 except DriveConnectorError:
+                    self.store.delete_document(file_id)
                     if old:
-                        self.store.delete_document(file_id)
                         if old.get("raw_path"):
                             Path(old["raw_path"]).unlink(missing_ok=True)
                     self.state.save(
@@ -193,8 +201,10 @@ class SyncService:
                     summary["documents_failed"] += 1
                     summary["failures"].append({"file_id": file_id, "reason": "drive_download_failed"})
                 except DocumentProcessingError as exc:
+                    if raw_path is not None:
+                        raw_path.unlink(missing_ok=True)
+                    self.store.delete_document(file_id)
                     if old:
-                        self.store.delete_document(file_id)
                         if old.get("raw_path"):
                             Path(old["raw_path"]).unlink(missing_ok=True)
                     self.state.save(
@@ -207,10 +217,18 @@ class SyncService:
                     summary["failures"].append({"file_id": file_id, "reason": exc.reason})
                 except Exception as exc:
                     logger.exception("Document synchronization failed for Drive ID %s", file_id)
-                    if old and old.get("modified_time") != metadata.get("modifiedTime"):
-                        # Changed source plus failed processing must not leave stale
-                        # content active in the unauthenticated retrieval index.
-                        self.store.delete_document(file_id)
+                    # Fail closed and mark for retry; never keep a partly indexed version.
+                    self.store.delete_document(file_id)
+                    if raw_path is not None:
+                        raw_path.unlink(missing_ok=True)
+                    if old and old.get("raw_path"):
+                        Path(old["raw_path"]).unlink(missing_ok=True)
+                    self.state.save(
+                        file_id=file_id, file_name=metadata["name"],
+                        modified_time=metadata.get("modifiedTime"), content_hash=None,
+                        status="failed:processing_or_indexing", mime_type=metadata.get("mimeType"),
+                        folder_path=folder_path,
+                    )
                     summary["documents_failed"] += 1
                     summary["failures"].append({"file_id": file_id, "reason": "processing_or_indexing_failed"})
 
