@@ -86,13 +86,35 @@ Response shape (values depend on the actual Drive corpus and model):
 {"answer":"...","sources":["..."],"citations":[{"id":"chunk-id","doc_id":"drive-file-id","file_name":"...","page_number":1,"folder_path":"..."}]}
 ```
 
-No answer values are included here because they must be derived from the actual documents and verified by running the configured services.
+Actual company answer text and source identifiers are not published. The synthetic example below demonstrates the response format without exposing private data.
 
 Actual empty-index smoke response observed before any folders were approved for indexing:
 
 ```json
 {"answer":"The available documents do not provide enough information to answer this question.","sources":[],"citations":[]}
 ```
+
+## Live trial results — 30 December 2026
+
+Observed from the developer's local FastAPI responses after configuring the approved path allowlist:
+
+| Metric | Initial indexing | Immediate repeat sync |
+| --- | ---: | ---: |
+| HTTP status | 200 | 200 |
+| Documents discovered | 16 | 16 |
+| Documents processed | 10 | 0 |
+| Documents skipped | 6 | 6 |
+| Documents failed | 0 | 0 |
+| New documents | 10 | 0 |
+| Unchanged documents | 0 | 10 |
+| Chunks indexed in this run | 40 | 0 |
+| Duration (seconds) | 33.938 | 6.938 |
+
+The immediate repeat sync was approximately 4.89 times as fast (79.56% less elapsed time), with no unchanged documents re-embedded. This is a single observed comparison, not a benchmark.
+
+The six skips were reported as one restricted path, one unsupported MIME type, one encrypted PDF, one corrupt/unreadable PDF, one scanned PDF requiring OCR, and one empty document.
+
+A live `POST /ask` compliance-policy question returned a nonempty answer, one source filename and one chunk-level citation referencing the Policies folder. The original policy text and Drive/chunk identifiers are omitted from this public repository. This verifies end-to-end execution and citation presence, not factual accuracy against the original source.
 
 ## Synchronization and processing
 
@@ -143,5 +165,5 @@ Require a nonzero indexed chunk count and inspect the actual answers and citatio
 - Retrieval rechecks the current configured path allowlist before sending context to the LLM. Changes in Drive permissions or document locations require another successful sync; the app does not implement caller-specific ACLs. Citation checking validates source IDs, not factual entailment.
 - Access decisions use an explicit path allowlist and a restricted-name deny heuristic; this is not user-level Drive ACL enforcement. Add authenticated user identity and source ACL filtering before multi-user production use.
 - OpenSearch and SQLite cannot participate in one atomic transaction. Vector versions are staged inactive, activated, then old versions are pruned.
-- No actual retrieval relevance or answer correctness results are claimed until the supplied dataset and services are available and evaluated.
+- A live answer and citation have been observed; full question-level relevance, factual correctness, restricted-query behavior and live update/rename/delete verification remain pending.
 - OpenSearch local security is disabled in Compose, though its port is loopback-only. Production needs TLS, authentication, network controls, and a secured deployment.

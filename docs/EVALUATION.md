@@ -1,10 +1,28 @@
 # Evaluation record
 
-No sample-question answers or retrieval metrics are recorded yet. Live Drive discovery returned 16 files; OpenSearch and the embedding model are running. The real sync skipped all 16 because the public path allowlist is intentionally empty, so there are no indexed source documents to evaluate. A harmless `/ask` smoke test returned an abstention with an empty source list, as expected.
+## Live trial results — 30 December 2026
 
-The supplied archive contains 16 `drive_upload/` files. Local parsing extracted text from 10 files; identified one empty text file, one unsupported image, one corrupt PDF, one encrypted PDF, and one scanned PDF without embedded text; and did not open the restricted-folder document. No question-level answer or retrieval metric has been evaluated.
+Observed from the developer's local FastAPI responses after configuring the approved path allowlist:
 
-## Questions to evaluate after first successful sync
+| Metric | Initial indexing | Immediate repeat sync |
+| --- | ---: | ---: |
+| HTTP status | 200 | 200 |
+| Documents discovered | 16 | 16 |
+| Documents processed | 10 | 0 |
+| Documents skipped | 6 | 6 |
+| Documents failed | 0 | 0 |
+| New documents | 10 | 0 |
+| Unchanged documents | 0 | 10 |
+| Chunks indexed in this run | 40 | 0 |
+| Duration (seconds) | 33.938 | 6.938 |
+
+The immediate repeat sync was approximately 4.89 times as fast (79.56% less elapsed time), with no unchanged documents re-embedded. This is a single observed comparison, not a benchmark.
+
+The six skips were reported as one restricted path, one unsupported MIME type, one encrypted PDF, one corrupt/unreadable PDF, one scanned PDF requiring OCR, and one empty document.
+
+A live `POST /ask` compliance-policy question returned a nonempty answer, one source filename and one chunk-level citation referencing the Policies folder. The original policy text and Drive/chunk identifiers are omitted from this public repository. This verifies end-to-end execution and citation presence, not factual accuracy against the original source.
+
+## Questions for full evaluation
 
 1. What is our refund policy?
 2. What are our company policies on compliance?
@@ -24,9 +42,9 @@ For each question, record top-k retrieved files/pages, whether the claim is supp
 | --- | --- |
 | Retrieval hit rate at top-k | Not run |
 | Grounded answer correctness | Not run |
-| Citation accuracy | Not run |
-| Restricted-content exclusion | Not run against live index |
-| Sync/query latency | Not run |
+| Citation accuracy | Citation present on one live question; source correctness not independently verified |
+| Restricted-content exclusion | Live ingestion skipped one restricted path; live restricted-query test pending |
+| Sync/query latency | Initial sync 33.938 s; repeat 6.938 s; query latency not recorded |
 
 
 ## Offline API acceptance checks
